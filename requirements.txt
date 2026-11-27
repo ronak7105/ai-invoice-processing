@@ -1,0 +1,9 @@
+streamlit>=1.37
+pandas>=2.2
+plotly>=5.22
+PyMuPDF>=1.24
+openai>=1.40
+supabase>=2.5
+pytesseract>=0.3.13
+Pillow>=10.4
+reportlab>=4.2

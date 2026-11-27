@@ -1,0 +1,12 @@
+po_number,vendor_name,approved_vendor,currency,po_amount,description
+PO-1001,Acme Office Supplies,True,INR,50000,Office supplies
+PO-1002,CloudNine Hosting,True,INR,120000,Cloud hosting
+PO-1003,Metro Facilities,True,INR,75000,Facility services
+PO-1004,Northstar Consulting,True,INR,95000,Consulting services
+PO-1005,Greenline Logistics,True,INR,64000,Logistics
+PO-1006,PixelPeak Media,True,INR,42000,Media services
+PO-1007,SecureWorks,True,INR,88000,Security services
+PO-1008,DataBridge Analytics,True,INR,110000,Analytics
+PO-1009,Sunrise Catering,True,INR,30000,Catering
+PO-1010,Vertex Hardware,True,INR,56000,Hardware
+PO-1011,Unapproved Vendor Ltd,False,INR,25000,Unapproved services
