@@ -46,6 +46,20 @@ def stage_view(stages: list[dict]) -> None:
 def render_result(result: dict) -> None:
     d = result["decision"].lower().replace("needs review", "review")
     st.markdown(f'<div class="decision {d}">{result["decision"]} &nbsp; <small>{result["explanation"]}</small></div>', unsafe_allow_html=True)
+    billing = result.get("billing") or {}
+    if billing.get("approved_po_amount") is not None:
+        st.subheader("PO billing position")
+        metrics = st.columns(6)
+        metric_values = [
+            ("Approved PO amount", billing.get("approved_po_amount")),
+            ("Previously approved", billing.get("previously_approved_amount")),
+            ("Current invoice", billing.get("current_invoice_amount")),
+            ("Cumulative projection", billing.get("projected_cumulative_amount")),
+            ("Remaining balance", billing.get("remaining_po_balance")),
+            ("Excess amount", billing.get("excess_amount")),
+        ]
+        for column, (label, value) in zip(metrics, metric_values):
+            column.metric(label, f"{float(value or 0):,.2f}")
     c1, c2 = st.columns(2)
     with c1:
         st.subheader("Extracted invoice")

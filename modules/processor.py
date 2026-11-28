@@ -124,19 +124,37 @@ def process_invoice(pdf_bytes: bytes, filename: str, pos: pd.DataFrame, store) -
     checks.append({"check": "Required information", "status": "FAIL" if missing else "PASS", "explanation": f"Missing: {', '.join(missing)}" if missing else "All required fields present"})
     po = pos[pos.po_number.astype(str).str.upper() == str(extracted.get("po_number", "")).upper()]
     stages.append({"stage": "Purchase order matched", "status": "completed", "details": f"{len(po)} matching PO record(s)"})
-    if po.empty: checks.append({"check": "PO match", "status": "FAIL", "explanation": "No matching purchase order found"})
+    billing = {"approved_po_amount": None, "previously_approved_amount": 0.0,
+               "current_invoice_amount": float(extracted.get("total_amount") or 0),
+               "projected_cumulative_amount": None, "accepted_cumulative_amount": None,
+               "remaining_po_balance": None, "excess_amount": 0.0}
+    if po.empty:
+        checks.append({"check": "PO match", "status": "FAIL", "explanation": "No matching purchase order found"})
     else:
-        row = po.iloc[0]; approved = str(row.approved_vendor).lower() == "true"
-        checks += [{"check": "Approved vendor", "status": "PASS" if approved else "FAIL", "explanation": "Vendor is approved" if approved else "Vendor is not approved"}, {"check": "Currency", "status": "PASS" if str(row.currency).upper() == str(extracted.get("currency")).upper() else "FAIL", "explanation": f"PO currency {row.currency}; invoice currency {extracted.get('currency')}"}]
-        amount = float(extracted.get("total_amount") or 0); po_amount = float(row.po_amount); delta = abs(amount - po_amount) / po_amount if po_amount else 1
-        checks.append({"check": "Amount tolerance", "status": "PASS" if delta <= TOLERANCE else "FAIL", "explanation": f"PO {po_amount:,.2f}; invoice {amount:,.2f}; variance {delta:.2%}"})
-    duplicate = any(str(r.get("invoice_number")) == str(extracted.get("invoice_number")) and extracted.get("invoice_number") for r in store.list_invoices())
-    checks.append({"check": "Duplicate invoice", "status": "FAIL" if duplicate else "PASS", "explanation": "Invoice number already processed" if duplicate else "No prior invoice with this number"})
-    stages += [{"stage": "Information validated", "status": "completed", "details": f"{len(checks)} business checks evaluated"}, {"stage": "Business rules executed", "status": "completed", "details": "2% amount tolerance applied"}]
+        row = po.iloc[0]
+        approved_vendor = str(row.approved_vendor).lower() == "true"
+        po_amount = float(row.po_amount)
+        summary = store.get_po_summary(str(row.po_number), po_amount)
+        previous = float(summary.get("previously_approved_amount") or 0)
+        current = billing["current_invoice_amount"]
+        duplicate = store.find_duplicate(extracted) is not None
+        projected = previous if duplicate else previous + current
+        excess = max(projected - po_amount, 0.0)
+        billing.update({"approved_po_amount": po_amount, "previously_approved_amount": previous,
+                        "projected_cumulative_amount": projected, "remaining_po_balance": max(po_amount - previous, 0.0),
+                        "excess_amount": excess})
+        checks += [
+            {"check": "Approved vendor", "status": "PASS" if approved_vendor else "FAIL", "explanation": "Vendor is approved" if approved_vendor else "Vendor is not approved"},
+            {"check": "Currency", "status": "PASS" if str(row.currency).upper() == str(extracted.get("currency")).upper() else "FAIL", "explanation": f"PO currency {row.currency}; invoice currency {extracted.get('currency')}"},
+            {"check": "Cumulative PO billing", "status": "PASS" if duplicate or excess <= 0 else "FAIL", "explanation": ("Duplicate excluded from cumulative billing." if duplicate else f"Previously approved {previous:,.2f} + current invoice {current:,.2f} = {projected:,.2f}; PO limit {po_amount:,.2f}" + (f"; excess {excess:,.2f}" if excess > 0 else ""))},
+        ]
+    duplicate = store.find_duplicate(extracted) is not None
+    checks.append({"check": "Duplicate invoice", "status": "FAIL" if duplicate else "PASS", "explanation": "Same normalized vendor and invoice number already submitted" if duplicate else "No prior invoice with this normalized vendor and invoice number"})
+    stages += [{"stage": "Information validated", "status": "completed", "details": f"{len(checks)} business checks evaluated"}, {"stage": "Business rules executed", "status": "completed", "details": "Duplicate, split-invoice, and cumulative PO rules applied"}]
     failures = [c for c in checks if c["status"] == "FAIL"]
     hard_reject = duplicate or any(c["check"] == "Approved vendor" and c["status"] == "FAIL" for c in checks)
     decision = "REJECTED" if hard_reject else "NEEDS REVIEW" if failures else "APPROVED"
-    explanation = ("Duplicate invoice detected." if duplicate else "Vendor is not approved." if hard_reject else "; ".join(c["explanation"] for c in failures) if failures else "All required fields, PO checks, and tolerance rules passed.")
+    explanation = ("Duplicate invoice detected." if duplicate else "Vendor is not approved." if hard_reject else "; ".join(c["explanation"] for c in failures) if failures else "All required fields, PO checks, and cumulative billing rules passed.")
     stages.append({"stage": "Decision generated", "status": "completed", "details": f"{decision}: {explanation}"})
-    result = {"decision": decision, "explanation": explanation, "extracted": extracted, "checks": checks, "stages": stages + [{"stage": "Results saved to Supabase", "status": "completed", "details": f"Persisted in {store.mode}"}]}
-    store.save(result); return result
+    result = {"decision": decision, "explanation": explanation, "extracted": extracted, "checks": checks, "billing": billing, "stages": stages}
+    return store.finalize(result)
