@@ -18,7 +18,22 @@ update invoices
        invoice_number_normalized = nullif(lower(regexp_replace(coalesce(invoice_number, ''), '[^a-zA-Z0-9]', '', 'g')), '')
  where vendor_name_normalized is null or invoice_number_normalized is null;
 
-create unique index if not exists invoices_vendor_invoice_identity_idx on invoices (vendor_name_normalized, invoice_number_normalized) where vendor_name_normalized is not null and invoice_number_normalized is not null;
+drop index if exists invoices_vendor_invoice_identity_idx;
+
+create table if not exists invoice_identities (
+    vendor_name_normalized text not null,
+    invoice_number_normalized text not null,
+    canonical_invoice_id bigint references invoices(id),
+    first_seen_at timestamptz not null default now(),
+    primary key (vendor_name_normalized, invoice_number_normalized)
+);
+
+insert into invoice_identities(vendor_name_normalized, invoice_number_normalized, canonical_invoice_id)
+select vendor_name_normalized, invoice_number_normalized, min(id)
+  from invoices
+ where vendor_name_normalized is not null and invoice_number_normalized is not null
+ group by vendor_name_normalized, invoice_number_normalized
+on conflict do nothing;
 
 create table if not exists purchase_order_totals (po_number text primary key, approved_po_amount numeric not null, approved_invoiced_amount numeric not null default 0, updated_at timestamptz not null default now());
 
@@ -37,6 +52,7 @@ declare
     v_was_approved boolean := (p_invoice->>'decision') = 'APPROVED';
     v_invoice_id bigint;
     v_duplicate boolean := false;
+    v_identity_invoice_id bigint;
 begin
     if v_po_number is not null and v_po_amount is not null then
         insert into purchase_order_totals(po_number, approved_po_amount, approved_invoiced_amount)
@@ -45,7 +61,13 @@ begin
         select approved_po_amount, approved_invoiced_amount into v_po_amount, v_previous from purchase_order_totals where po_number = v_po_number for update;
     end if;
 
-    select exists (select 1 from invoices where vendor_name_normalized = v_vendor_norm and invoice_number_normalized = v_invoice_norm) into v_duplicate;
+    if v_vendor_norm is not null and v_invoice_norm is not null then
+        insert into invoice_identities(vendor_name_normalized, invoice_number_normalized)
+        values (v_vendor_norm, v_invoice_norm)
+        on conflict do nothing
+        returning canonical_invoice_id into v_identity_invoice_id;
+        if not found then v_duplicate := true; end if;
+    end if;
     if v_duplicate then
         return jsonb_build_object('duplicate', true, 'overbilling', false, 'approved_po_amount', v_po_amount, 'previously_approved_amount', v_previous, 'current_invoice_amount', v_current, 'projected_cumulative_amount', v_previous, 'accepted_cumulative_amount', v_previous, 'remaining_po_balance', case when v_po_amount is null then null else greatest(v_po_amount - v_previous, 0) end, 'excess_amount', 0);
     end if;
@@ -54,13 +76,12 @@ begin
     v_excess := case when v_po_amount is null then 0 else greatest(v_projected - v_po_amount, 0) end;
     if v_effective_decision = 'APPROVED' and v_excess > 0 then v_effective_decision := 'NEEDS REVIEW'; end if;
 
-    begin
-        insert into invoices(invoice_number, vendor_name, invoice_date, po_number, invoice_amount, currency, final_decision, decision_explanation, vendor_name_normalized, invoice_number_normalized, po_approved_amount, previously_approved_amount, current_invoice_amount, projected_cumulative_amount, accepted_cumulative_amount, remaining_po_balance, excess_amount)
-        values (v_extracted->>'invoice_number', v_extracted->>'vendor_name', v_extracted->>'invoice_date', v_po_number, v_current, v_extracted->>'currency', v_effective_decision, case when v_was_approved and v_excess > 0 then format('Cumulative PO billing would exceed the approved PO amount by %s. Previously approved %s + current invoice %s = %s; PO limit %s.', to_char(v_excess, 'FM999999999990.00'), to_char(v_previous, 'FM999999999990.00'), to_char(v_current, 'FM999999999990.00'), to_char(v_projected, 'FM999999999990.00'), to_char(v_po_amount, 'FM999999999990.00')) else p_invoice->>'explanation' end, v_vendor_norm, v_invoice_norm, v_po_amount, v_previous, v_current, v_projected, case when v_effective_decision = 'APPROVED' then v_projected else v_previous end, case when v_po_amount is null then null else greatest(v_po_amount - v_previous, 0) end, v_excess)
-        returning id into v_invoice_id;
-    exception when unique_violation then
-        return jsonb_build_object('duplicate', true, 'overbilling', false, 'approved_po_amount', v_po_amount, 'previously_approved_amount', v_previous, 'current_invoice_amount', v_current, 'projected_cumulative_amount', v_previous, 'accepted_cumulative_amount', v_previous, 'remaining_po_balance', case when v_po_amount is null then null else greatest(v_po_amount - v_previous, 0) end, 'excess_amount', 0);
-    end;
+    insert into invoices(invoice_number, vendor_name, invoice_date, po_number, invoice_amount, currency, final_decision, decision_explanation, vendor_name_normalized, invoice_number_normalized, po_approved_amount, previously_approved_amount, current_invoice_amount, projected_cumulative_amount, accepted_cumulative_amount, remaining_po_balance, excess_amount)
+    values (v_extracted->>'invoice_number', v_extracted->>'vendor_name', v_extracted->>'invoice_date', v_po_number, v_current, v_extracted->>'currency', v_effective_decision, case when v_was_approved and v_excess > 0 then format('Cumulative PO billing would exceed the approved PO amount by %s. Previously approved %s + current invoice %s = %s; PO limit %s.', to_char(v_excess, 'FM999999999990.00'), to_char(v_previous, 'FM999999999990.00'), to_char(v_current, 'FM999999999990.00'), to_char(v_projected, 'FM999999999990.00'), to_char(v_po_amount, 'FM999999999990.00')) else p_invoice->>'explanation' end, v_vendor_norm, v_invoice_norm, v_po_amount, v_previous, v_current, v_projected, case when v_effective_decision = 'APPROVED' then v_projected else v_previous end, case when v_po_amount is null then null else greatest(v_po_amount - v_previous, 0) end, v_excess)
+    returning id into v_invoice_id;
+    if v_vendor_norm is not null and v_invoice_norm is not null then
+        update invoice_identities set canonical_invoice_id = v_invoice_id where vendor_name_normalized = v_vendor_norm and invoice_number_normalized = v_invoice_norm;
+    end if;
 
     insert into validation_results(invoice_id, check_name, status, explanation) select v_invoice_id, item->>'check', item->>'status', item->>'explanation' from jsonb_array_elements(coalesce(p_invoice->'checks', '[]'::jsonb)) item;
     if v_was_approved and v_excess > 0 then

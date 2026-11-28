@@ -50,7 +50,7 @@ class InvoiceStore:
         if not vendor_norm or not invoice_norm:
             return None
         if self._client:
-            response = (self._client.table("invoices").select("*")
+            response = (self._client.table("invoice_identities").select("canonical_invoice_id")
                         .eq("vendor_name_normalized", vendor_norm)
                         .eq("invoice_number_normalized", invoice_norm)
                         .limit(1).execute())

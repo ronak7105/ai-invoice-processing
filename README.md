@@ -11,7 +11,7 @@ streamlit run app.py
 
 Without secrets, invoice processing returns **NEEDS REVIEW** and explains that Gemini is not configured; it never silently approves an invoice after an AI failure. For offline fixture testing only, set `GEMINI_DEMO_MODE=true` locally to use the explicit deterministic demo parser. The app does not use SQLite or a local persistent database. Add the values in `.streamlit/secrets.toml.example` to Streamlit Community Cloud secrets (or environment variables locally) to enable Gemini extraction and Supabase persistence. Run `supabase_schema.sql` in the Supabase SQL editor first.
 
-The schema migration adds normalized vendor/invoice identity columns, a unique invoice identity index, PO totals, and the `finalize_invoice_result(jsonb)` RPC. The RPC locks each PO total row, rejects duplicate identities, and increments approved PO billing only after the invoice is accepted. Re-run the full SQL file when upgrading an existing deployment.
+The schema migration adds normalized vendor/invoice identity columns, an `invoice_identities` table, PO totals, and the `finalize_invoice_result(jsonb)` RPC. The RPC locks each PO total row, rejects duplicate identities, and increments approved PO billing only after the invoice is accepted. Re-run the full SQL file when upgrading an existing deployment.
 
 ## Gemini free tier
 
