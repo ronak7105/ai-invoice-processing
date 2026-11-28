@@ -134,7 +134,19 @@ def main() -> None:
     with st.sidebar:
         st.markdown("## Zamp AP Console"); page = st.radio("Navigate", ["Dashboard", "Process invoice", "Invoice history", "Purchase orders", "Test scenarios"])
         st.divider(); st.caption(f"Storage: {store.mode}"); st.caption("Tolerance: 2%")
-    {"Dashboard": dashboard, "Process invoice": process_page, "Invoice history": history, "Purchase orders": purchase_orders, "Test scenarios": scenarios}[page](store, pos) if page in {"Process invoice", "Test scenarios"} else {"Dashboard": dashboard, "Invoice history": history, "Purchase orders": purchase_orders}[page](store) if page != "Purchase orders" else purchase_orders(pos)
+    # Keep routing as statements. A bare conditional expression here evaluates
+    # to the selected page function's None return value, which Streamlit magic
+    # renders as a visible "None" at the bottom of every page.
+    if page == "Dashboard":
+        dashboard(store)
+    elif page == "Process invoice":
+        process_page(store, pos)
+    elif page == "Invoice history":
+        history(store)
+    elif page == "Purchase orders":
+        purchase_orders(pos)
+    elif page == "Test scenarios":
+        scenarios(store, pos)
 
 
 if __name__ == "__main__": main()
