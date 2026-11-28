@@ -3,10 +3,11 @@ from __future__ import annotations
 import json
 import os
 import re
-from datetime import datetime
+from typing import Optional
 
 import fitz
 import pandas as pd
+from pydantic import BaseModel, Field, ValidationError
 
 TOLERANCE = 0.02
 
@@ -19,6 +20,25 @@ def _secret(name: str):
         return st.secrets.get(name)
     except Exception:
         return None
+
+
+class LineItem(BaseModel):
+    description: Optional[str] = None
+    quantity: Optional[float] = None
+    unit_price: Optional[float] = None
+
+
+class InvoiceExtraction(BaseModel):
+    vendor_name: Optional[str] = None
+    invoice_number: Optional[str] = None
+    invoice_date: Optional[str] = None
+    due_date: Optional[str] = None
+    po_number: Optional[str] = None
+    currency: Optional[str] = None
+    line_items: list[LineItem] = Field(default_factory=list)
+    subtotal: Optional[float] = None
+    tax: Optional[float] = None
+    total_amount: Optional[float] = None
 
 
 def _extract_text(pdf_bytes: bytes) -> str:
@@ -42,19 +62,62 @@ def _fallback(text: str) -> dict:
     return {"vendor_name": find(r"vendor\s*:\s*(.+)"), "invoice_number": find(r"invoice\s*(?:number|no)\s*:\s*(.+)"), "invoice_date": find(r"invoice date\s*:\s*(.+)"), "due_date": find(r"due date\s*:\s*(.+)"), "po_number": find(r"po\s*(?:number|no)\s*:\s*(.+)"), "currency": find(r"currency\s*:\s*(\w+)"), "line_items": [], "subtotal": None, "tax": None, "total_amount": float(amount.replace(",", "")) if amount else None}
 
 
-def _ai_extract(text: str) -> dict:
-    if not _secret("OPENAI_API_KEY"): return _fallback(text)
-    from openai import OpenAI
-    prompt = "Extract invoice data as JSON only. Never invent missing values. Keys: vendor_name, invoice_number, invoice_date, due_date, po_number, currency, line_items (array of description, quantity, unit_price), subtotal, tax, total_amount.\n\n" + text[:18000]
-    response = OpenAI(api_key=_secret("OPENAI_API_KEY")).responses.create(model=_secret("OPENAI_MODEL") or "gpt-4o-mini", input=prompt)
-    return json.loads(response.output_text)
+def _gemini_extract(text: str) -> dict:
+    """Extract and validate invoice data with Google's official Gen AI SDK."""
+    api_key = _secret("GEMINI_API_KEY")
+    if not api_key:
+        if str(_secret("GEMINI_DEMO_MODE")).lower() in {"1", "true", "yes"}:
+            return _fallback(text)
+        raise RuntimeError("GEMINI_API_KEY is not configured. Add it in Streamlit Secrets before processing invoices.")
+    try:
+        from google import genai
+        from google.genai import types
+        client = genai.Client(api_key=api_key)
+        prompt = ("Extract the invoice into the supplied schema. Never invent values: use null for unknown scalar fields and an empty array when line items are not present. "
+                  "Preserve dates as YYYY-MM-DD when unambiguous. Return only structured JSON.\n\nInvoice text:\n" + text[:18000])
+        response = client.models.generate_content(
+            model=_secret("GEMINI_MODEL") or "gemini-2.5-flash-lite",
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=InvoiceExtraction,
+                temperature=0,
+            ),
+        )
+        raw = response.text
+        if not raw:
+            raise ValueError("Gemini returned an empty response")
+        return InvoiceExtraction.model_validate_json(raw).model_dump()
+    except ValidationError as exc:
+        raise RuntimeError(f"Gemini returned malformed invoice JSON: {exc}") from exc
+    except Exception as exc:
+        message = str(exc)
+        lowered = message.lower()
+        if "429" in lowered or "resource_exhausted" in lowered or "quota" in lowered:
+            raise RuntimeError("Gemini free-tier quota is exhausted. Check AI Studio rate limits and retry later.") from exc
+        if "401" in lowered or "403" in lowered or "api key" in lowered or "permission" in lowered:
+            raise RuntimeError("Gemini API key is invalid or lacks permission for the selected model.") from exc
+        raise RuntimeError(f"Gemini extraction failed due to a network or service error: {message}") from exc
 
 
 def process_invoice(pdf_bytes: bytes, filename: str, pos: pd.DataFrame, store) -> dict:
     stages = [{"stage": "Invoice received", "status": "completed", "details": f"Accepted {filename} ({len(pdf_bytes):,} bytes)"}]
     try: text = _extract_text(pdf_bytes); stages.append({"stage": "PDF text extracted", "status": "completed", "details": f"Read {len(text):,} characters with PyMuPDF"})
     except Exception as exc: return {"decision": "NEEDS REVIEW", "explanation": str(exc), "extracted": {}, "checks": [{"check": "Readable document", "status": "FAIL", "explanation": str(exc)}], "stages": stages + [{"stage": "PDF text extracted", "status": "failed", "details": str(exc)}]}
-    extracted = _ai_extract(text); stages.append({"stage": "AI extraction completed", "status": "completed", "details": "Structured fields extracted without filling unknown values"})
+    try:
+        extracted = _gemini_extract(text)
+        extraction_mode = "Gemini structured JSON" if _secret("GEMINI_API_KEY") else "Explicit local demo mode"
+        stages.append({"stage": "AI extraction completed", "status": "completed", "details": f"{extraction_mode}; unknown values remain null"})
+    except Exception as exc:
+        explanation = str(exc)
+        stages.append({"stage": "AI extraction completed", "status": "failed", "details": explanation})
+        result = {"decision": "NEEDS REVIEW", "explanation": explanation, "extracted": {}, "checks": [{"check": "AI extraction", "status": "FAIL", "explanation": explanation}], "stages": stages}
+        try:
+            store.save(result)
+            result["stages"].append({"stage": "Results saved to Supabase", "status": "completed", "details": f"Persisted in {store.mode}"})
+        except Exception as save_exc:
+            result["stages"].append({"stage": "Results saved to Supabase", "status": "failed", "details": str(save_exc)})
+        return result
     checks = []
     required = ["vendor_name", "invoice_number", "invoice_date", "po_number", "currency", "total_amount"]
     missing = [f for f in required if not extracted.get(f)]
