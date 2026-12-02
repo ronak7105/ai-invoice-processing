@@ -331,7 +331,7 @@ BEGIN
 
         CASE
             WHEN v_po_amount IS NULL THEN NULL
-            ELSE GREATEST(v_po_amount - v_previous, 0)
+            ELSE GREATEST(v_po_amount - v_projected, 0)
         END,
 
         v_excess
@@ -435,7 +435,7 @@ BEGIN
         'remaining_po_balance',
             CASE
                 WHEN v_po_amount IS NULL THEN NULL
-                ELSE GREATEST(v_po_amount - v_previous, 0)
+                ELSE GREATEST(v_po_amount - v_projected, 0)
             END,
         'excess_amount', v_excess,
         'invoice_id', v_invoice_id
