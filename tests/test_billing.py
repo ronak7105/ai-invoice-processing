@@ -53,6 +53,26 @@ class BillingRulesTest(unittest.TestCase):
         self.assertEqual(results[-1]["billing"]["remaining_po_balance"], 30000)
         self.assertEqual(store.get_po_summary("PO-101", 100000)["previously_approved_amount"], 70000)
 
+    def test_billing_position_uses_current_invoice_in_projection(self):
+        store = InvoiceStore()
+        first = self.run_invoice(store, invoice("INV-001", 50000), po_table(120000))
+        second = self.run_invoice(store, invoice("INV-002", 50000), po_table(120000))
+        self.assertEqual(first["decision"], "APPROVED")
+        self.assertEqual(second["billing"]["previously_approved_amount"], 50000)
+        self.assertEqual(second["billing"]["current_invoice_amount"], 50000)
+        self.assertEqual(second["billing"]["projected_cumulative_amount"], 100000)
+        self.assertEqual(second["billing"]["remaining_po_balance"], 20000)
+        self.assertEqual(second["billing"]["excess_amount"], 0)
+
+    def test_displayed_result_refreshes_after_database_reset(self):
+        store = InvoiceStore()
+        result = self.run_invoice(store, invoice("INV-001", 50000), po_table(120000))
+        store._records.clear()
+        refreshed = store.refresh_result_billing(result)
+        self.assertEqual(refreshed["billing"]["previously_approved_amount"], 0)
+        self.assertEqual(refreshed["billing"]["projected_cumulative_amount"], 50000)
+        self.assertEqual(refreshed["billing"]["remaining_po_balance"], 70000)
+
     def test_same_amount_different_invoice_numbers_are_not_duplicates(self):
         store = InvoiceStore()
         results = [self.run_invoice(store, invoice(number, 30000)) for number in ("INV-001", "INV-002")]

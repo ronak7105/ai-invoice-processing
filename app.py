@@ -91,7 +91,13 @@ def process_page(store: InvoiceStore, pos: pd.DataFrame) -> None:
                 result = process_invoice(uploaded.getvalue(), uploaded.name, pos, store)
             st.session_state["last_result"] = result
     if st.session_state.get("last_result"):
-        render_result(st.session_state["last_result"])
+        current_result = store.refresh_result_billing(st.session_state["last_result"])
+        if current_result is None:
+            st.session_state.pop("last_result", None)
+            st.info("This result is no longer present in the current database. Process the invoice again to refresh it.")
+        else:
+            st.session_state["last_result"] = current_result
+            render_result(current_result)
 
 
 def dashboard(store: InvoiceStore) -> None:
@@ -137,7 +143,11 @@ def scenarios(store: InvoiceStore, pos: pd.DataFrame) -> None:
             a, b, c = st.columns([3, 2, 1]); a.write(f"**{label}**"); b.caption(f"Expected: {expected}")
             if c.button("Run", key=filename):
                 st.session_state["scenario_result"] = process_invoice((ROOT / "sample_invoices" / filename).read_bytes(), filename, pos, store)
-    if st.session_state.get("scenario_result"): render_result(st.session_state["scenario_result"])
+    if st.session_state.get("scenario_result"):
+        current_result = store.refresh_result_billing(st.session_state["scenario_result"])
+        if current_result is not None:
+            st.session_state["scenario_result"] = current_result
+            render_result(current_result)
 
 
 def main() -> None:

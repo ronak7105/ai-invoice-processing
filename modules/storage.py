@@ -73,6 +73,45 @@ class InvoiceStore:
                            if row.get("po_number") == po_number and row.get("final_decision") == "APPROVED")
         return {"approved_po_amount": approved_po_amount, "previously_approved_amount": previous}
 
+    def refresh_result_billing(self, result: dict) -> dict | None:
+        """Refresh a displayed result from current storage, not session snapshots."""
+        extracted = result.get("extracted") or {}
+        billing = result.get("billing") or {}
+        po_number = extracted.get("po_number")
+        po_amount = billing.get("approved_po_amount")
+        current = float(extracted.get("total_amount") or 0)
+        if not po_number or po_amount is None:
+            return result
+
+        records = self.list_invoices()
+        vendor_norm, invoice_norm = self._identity(extracted)
+        matching_identity = [row for row in records
+                             if row.get("vendor_name_normalized") == vendor_norm
+                             and row.get("invoice_number_normalized") == invoice_norm]
+        if self._client and vendor_norm and invoice_norm and not matching_identity:
+            # The database was reset or the result was never persisted; do not
+            # keep presenting a stale session-state result as current.
+            return None
+
+        previous = sum(float(row.get("invoice_amount") or 0) for row in records
+                       if row.get("po_number") == po_number and row.get("final_decision") == "APPROVED")
+        if result.get("decision") == "APPROVED":
+            previous -= sum(float(row.get("invoice_amount") or 0) for row in matching_identity
+                            if row.get("final_decision") == "APPROVED")
+            previous = max(previous, 0.0)
+        duplicate = any(check.get("check") == "Duplicate invoice" and check.get("status") == "FAIL"
+                        for check in result.get("checks", []))
+        projected = previous if duplicate else previous + current
+        billing.update({
+            "previously_approved_amount": previous,
+            "current_invoice_amount": current,
+            "projected_cumulative_amount": projected,
+            "remaining_po_balance": max(float(po_amount) - projected, 0.0),
+            "excess_amount": max(projected - float(po_amount), 0.0),
+        })
+        result["billing"] = billing
+        return result
+
     @staticmethod
     def _set_check(result: dict, name: str, status: str, explanation: str) -> None:
         for check in result.setdefault("checks", []):
