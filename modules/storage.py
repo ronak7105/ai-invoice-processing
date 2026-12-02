@@ -137,7 +137,7 @@ class InvoiceStore:
                     "approved_po_amount": po_amount, "previously_approved_amount": previous,
                     "current_invoice_amount": current, "projected_cumulative_amount": projected,
                     "accepted_cumulative_amount": previous + current if effective_decision == "APPROVED" and not overbilling and not duplicate else previous,
-                    "remaining_po_balance": max(float(po_amount or 0) - previous, 0.0) if po_amount is not None else None,
+                    "remaining_po_balance": max(float(po_amount or 0) - projected, 0.0) if po_amount is not None else None,
                     "excess_amount": excess}
             result = self._apply_commit_result(result, data)
             if not duplicate:

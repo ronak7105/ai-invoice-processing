@@ -49,6 +49,8 @@ class BillingRulesTest(unittest.TestCase):
         store = InvoiceStore()
         results = [self.run_invoice(store, invoice(number, amount)) for number, amount in (("INV-001", 40000), ("INV-002", 30000))]
         self.assertEqual([r["decision"] for r in results], ["APPROVED", "APPROVED"])
+        self.assertEqual(results[-1]["billing"]["projected_cumulative_amount"], 70000)
+        self.assertEqual(results[-1]["billing"]["remaining_po_balance"], 30000)
         self.assertEqual(store.get_po_summary("PO-101", 100000)["previously_approved_amount"], 70000)
 
     def test_same_amount_different_invoice_numbers_are_not_duplicates(self):
@@ -60,12 +62,18 @@ class BillingRulesTest(unittest.TestCase):
         store = InvoiceStore()
         results = [self.run_invoice(store, invoice(number, amount)) for number, amount in (("INV-001", 40000), ("INV-002", 30000), ("INV-003", 30000))]
         self.assertEqual([r["decision"] for r in results], ["APPROVED", "APPROVED", "APPROVED"])
+        self.assertEqual(results[-1]["billing"]["projected_cumulative_amount"], 100000)
+        self.assertEqual(results[-1]["billing"]["remaining_po_balance"], 0)
+        self.assertEqual(results[-1]["billing"]["excess_amount"], 0)
         self.assertEqual(results[-1]["billing"]["accepted_cumulative_amount"], 100000)
 
     def test_exceeding_remaining_balance_needs_review(self):
         store = InvoiceStore(); self.run_invoice(store, invoice("INV-001", 70000))
         result = self.run_invoice(store, invoice("INV-002", 40000))
         self.assertEqual(result["decision"], "NEEDS REVIEW")
+        self.assertEqual(result["billing"]["projected_cumulative_amount"], 110000)
+        self.assertEqual(result["billing"]["remaining_po_balance"], 0)
+        self.assertEqual(result["billing"]["excess_amount"], 10000)
         self.assertIn("10,000.00", result["explanation"])
         self.assertEqual(store.get_po_summary("PO-101", 100000)["previously_approved_amount"], 70000)
 

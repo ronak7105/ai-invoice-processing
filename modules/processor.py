@@ -141,7 +141,7 @@ def process_invoice(pdf_bytes: bytes, filename: str, pos: pd.DataFrame, store) -
         projected = previous if duplicate else previous + current
         excess = max(projected - po_amount, 0.0)
         billing.update({"approved_po_amount": po_amount, "previously_approved_amount": previous,
-                        "projected_cumulative_amount": projected, "remaining_po_balance": max(po_amount - previous, 0.0),
+                        "projected_cumulative_amount": projected, "remaining_po_balance": max(po_amount - projected, 0.0),
                         "excess_amount": excess})
         checks += [
             {"check": "Approved vendor", "status": "PASS" if approved_vendor else "FAIL", "explanation": "Vendor is approved" if approved_vendor else "Vendor is not approved"},
